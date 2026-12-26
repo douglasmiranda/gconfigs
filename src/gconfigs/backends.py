@@ -65,10 +65,19 @@ class LocalFiles:
             raise NotADirectoryError(f"The path {path} is not a directory.")
 
         self._path = path
+        # Survives a later `os.chdir`. Symlinks are not resolved here because
+        # mounted directories may be symlinks swapped when a secret is rotated.
+        self._absolute_path = path.absolute()
 
     def keys(self):
-        for item in self.path.iterdir():
-            if item.is_file() and fnmatch(item.name, self.pattern):
+        base_path = self._absolute_path.resolve()
+        for item in base_path.iterdir():
+            # only list what `get` accepts to return
+            if (
+                item.is_file()
+                and fnmatch(item.name, self.pattern)
+                and item.resolve().is_relative_to(base_path)
+            ):
                 yield item.name
 
     def get(self, key, **kwargs):
@@ -78,15 +87,18 @@ class LocalFiles:
                 "Only files directly inside the configured path are supported."
             )
 
-        base_path = self.path.resolve()
+        if not fnmatch(key, self.pattern):
+            raise FileNotFoundError(
+                f"The key '{key}' doesn't match the pattern '{self.pattern}'."
+            )
+
+        base_path = self._absolute_path.resolve()
         file = (base_path / key).resolve()
 
-        try:
-            file.relative_to(base_path)
-        except ValueError as e:
+        if not file.is_relative_to(base_path):
             raise PermissionError(
                 f"The key '{key}' resolves outside the allowed path {self.path}."
-            ) from e
+            )
 
         if not file.exists() or not file.is_file():
             raise FileNotFoundError(

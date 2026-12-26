@@ -46,6 +46,70 @@ def test_local_files_path_traversal_is_blocked(tmp_path):
         backend.get("../outside-secret")
 
 
+def symlink_or_skip(link, target):
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("This system doesn't allow creating symlinks.")
+
+
+def test_local_files_symlink_to_outside_is_blocked(tmp_path):
+    allowed_dir = tmp_path / "allowed"
+    allowed_dir.mkdir()
+    (allowed_dir / "OK").write_text("ok")
+    (tmp_path / "outside-secret").write_text("outside")
+    symlink_or_skip(allowed_dir / "LINK", tmp_path / "outside-secret")
+
+    backend = LocalFiles(path=allowed_dir)
+
+    with pytest.raises(PermissionError, match=r".*outside the allowed path.*"):
+        backend.get("LINK")
+    # it's not listed either, so iterating is still possible
+    assert list(backend.keys()) == ["OK"]
+
+
+def test_local_files_kubernetes_layout_and_rotation(tmp_path):
+    """Kubernetes mounts are symlinks to a directory swapped on updates."""
+    mount = tmp_path / "secrets"
+    for version in ("v1", "v2"):
+        (mount / f"..{version}").mkdir(parents=True)
+        (mount / f"..{version}" / "TOKEN").write_text(version)
+    symlink_or_skip(mount / "..data", "..v1")
+    symlink_or_skip(mount / "TOKEN", "..data/TOKEN")
+
+    mounted, inner = LocalFiles(path=mount), LocalFiles(path=mount / "..data")
+    assert list(mounted.keys()) == ["TOKEN"]
+    assert mounted.get("TOKEN") == inner.get("TOKEN") == "v1"
+
+    (mount / "..data").unlink()
+    symlink_or_skip(mount / "..data", "..v2")
+    assert mounted.get("TOKEN") == inner.get("TOKEN") == "v2"
+
+
+def test_local_files_pattern_applies_to_keys_and_get(tmp_path):
+    (tmp_path / "APP_NAME").write_text("gconfigs")
+    (tmp_path / "ADMIN").write_text("admin")
+    backend = LocalFiles(path=tmp_path, pattern="APP_*")
+
+    assert list(backend.keys()) == ["APP_NAME"]
+    assert backend.get("APP_NAME") == "gconfigs"
+    with pytest.raises(FileNotFoundError, match=r".*doesn't match the pattern.*"):
+        backend.get("ADMIN")
+
+
+def test_local_files_relative_path_survives_chdir(tmp_path, monkeypatch):
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "NAME").write_text("gconfigs")
+    (tmp_path / "other").mkdir()
+
+    monkeypatch.chdir(tmp_path)
+    backend = LocalFiles(path="configs")
+    monkeypatch.chdir(tmp_path / "other")
+
+    assert list(backend.keys()) == ["NAME"]
+    assert backend.get("NAME") == "gconfigs"
+
+
 def test_local_files_pattern_is_non_recursive(tmp_path):
     """Patterns must match only files directly inside the configured directory."""
     nested_dir = tmp_path / "configs" / "nested"
