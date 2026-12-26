@@ -59,7 +59,7 @@ class Composite:
         for backend in self.backends:
             try:
                 return backend.get(key, **kwargs)
-            except Exception as e:  # noqa: BLE001
+            except (KeyError, FileNotFoundError) as e:
                 last_error = e
 
         raise KeyError(

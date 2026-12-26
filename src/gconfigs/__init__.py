@@ -38,7 +38,7 @@ Nothing shows better than some snippets:
 
 from importlib.metadata import PackageNotFoundError, version
 
-from .api import (  # noqa: F401
+from .api import (
     dotenvs,
     envs,
     ini_file,
@@ -46,6 +46,21 @@ from .api import (  # noqa: F401
     local_files,
     toml_file,
 )
+from .backends import Backend
+from .gconfigs import CastError, GConfigs, ValueOutput
+
+__all__ = [
+    "Backend",
+    "CastError",
+    "GConfigs",
+    "ValueOutput",
+    "dotenvs",
+    "envs",
+    "ini_file",
+    "local_file",
+    "local_files",
+    "toml_file",
+]
 
 try:
     __version__ = version("gconfigs")

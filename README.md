@@ -74,13 +74,22 @@ The package exposes six factory functions:
 - gconfigs.local_files(path="/run/configs", pattern="*") -> reads from files in a directory
 - gconfigs.local_file() -> reads from a single file path provided at call time
 
-Each factory returns a GConfigs instance.
+Each factory returns a GConfigs instance, and all of them accept:
+
+- output_fmt: a [ValueOutput](#output-formatting-with-valueoutput) to change the default formatting
+- encoding (dotenvs, ini_file, local_files and local_file): files are read as
+  UTF-8, with or without BOM, unless you say otherwise. TOML is always UTF-8.
 
 Main call signature:
 
 ```python
 GConfigs.get(key, *, default=NOTSET, use_instead=NOTSET, strip=None, cast=None, list_sep=None, bool_values=None, **backend_kwargs)
 ```
+
+Misspelled options are not ignored: `envs("DEBUG", csat=bool)` raises `TypeError`.
+
+The package is typed: `envs("PORT", cast=int)` is an `int` for your type checker,
+and `envs("PORT", cast=int, default=None)` is an `int | None`.
 
 ## Usage
 
@@ -107,6 +116,24 @@ dsn = dotenvs("DATABASE_DSN")
 # load another dotenv file with a different GConfigs instance
 other = gconfigs.dotenvs("./config/another.env")
 ```
+
+Dotenv parser behavior:
+
+- Ignores lines starting with #, ;, and [section]
+- Ignores lines without =
+- Splits at the first = so values can contain =
+- Strips key whitespace
+- Accepts an optional `export ` prefix before the key (`export KEY=value`)
+- Preserves the whitespace of values without quotes (except trailing newline characters)
+- Values may be surrounded by single or double quotes (`KEY="value"` or `KEY='value'` -> `value`)
+  - They can have multiple lines, e.g. a private key
+  - The next quote of the same type closes the value. If the value contains
+    quotes, surround it with the other type: `KEY='{"a": 1}'`
+  - Only a comment is allowed after the closing quote (`KEY="value" # comment`)
+  - A missing closing quote raises ValueError
+- No escape sequences or variable expansion
+- No inline comments in values without quotes (`#` is part of the value)
+- Last duplicated key wins
 
 ### INI Files
 
@@ -149,20 +176,6 @@ TOML parser behavior:
 - Quoted keys containing dots also work (`[servers."alpha.example.com"]` -> `servers.alpha.example.com.ip`)
 - Values preserve native TOML types (e.g. int, bool, list)
 - Missing nested keys raise KeyError
-
-Dotenv parser behavior:
-
-- Ignores lines starting with #, ;, and [section]
-- Ignores lines without =
-- Splits at the first = so values can contain =
-- Strips key whitespace
-- Accepts an optional `export ` prefix before the key (`export KEY=value`)
-- Preserves value whitespace (except trailing newline characters)
-- Removes one pair of matching quotes when the value starts and ends with the
-  same quote character (`KEY="value"` or `KEY='value'` -> `value`),
-  whitespace after the closing quote is ignored
-- No escape sequences or inline comments (`#` is part of the value)
-- Last duplicated key wins
 
 ### Local Mounted Files (Directory)
 
@@ -210,6 +223,17 @@ untrusted input. Use `local_files` when reads must stay inside a directory.
 ```python
 port = envs("PORT", default="8000")
 ```
+
+The default is used only when the config doesn't exist. Any other problem still
+raises an exception, so a secret that exists but can't be read (permissions,
+encoding, a failure in your backend) is never silently replaced:
+
+```python
+# PermissionError if the file exists but this user can't read it
+password = secrets("DB_PASSWORD", default="dev-only")
+```
+
+The same is true for `use_instead`.
 
 Defaults go through `strip` and `cast` like any other value, so
 `envs("PORT", default="8000", cast=int)` returns `8000`. The exception is
@@ -264,14 +288,20 @@ feature_enabled = envs(
 )
 ```
 
+### int and float
+
+- A boolean, e.g. `workers = true` in a TOML file, raises CastError
+- Casting to int a number like 1.9 raises CastError instead of dropping the fractional part
+
 ### list, tuple, and set
 
 - Accepts native iterable values for conversion between list/tuple/set
 - Accepts JSON-style list strings like "[1, 2, 3]"
 - Accepts separator-delimited strings using list_sep
 - A string without the separator becomes a single-item collection (e.g. "domain.com" -> ["domain.com"])
+- Empty items are dropped ("a.com, ,b.com," -> ["a.com", "b.com"]). Use the JSON style if you need them: '["a", ""]'
 - An empty or whitespace-only string becomes an empty collection
-- Strings starting with "[" must be valid JSON, otherwise a ValueError is raised
+- Strings starting with "[" must be valid JSON, otherwise a CastError is raised
 
 ```python
 hosts = envs("ALLOWED_HOSTS", cast=list)
@@ -306,6 +336,25 @@ def normalize_slug(value):
 slug = envs("PROJECT_NAME", cast=normalize_slug)
 ```
 
+Raise `CastError` to explain what is wrong with a value:
+
+```python
+from gconfigs import CastError
+
+
+def port(value):
+    if not value.isdecimal() or not 0 < int(value) < 65536:
+        raise CastError("must be between 1 and 65535")
+    return int(value)
+
+
+# CastError: Could not cast 'PORT' to port: must be between 1 and 65535
+envs("PORT", cast=port)
+```
+
+The message of any other exception is not shown, because it usually contains the
+value and it may be a secret: `Could not cast 'PORT' to port: it raised ValueError`.
+
 ## Output Formatting with ValueOutput
 
 GConfigs delegates output conversion and strip behavior to ValueOutput.
@@ -316,10 +365,19 @@ Default behavior:
 - list_sep=","
 - bool_values as described in the casting section
 
-You can pass a custom ValueOutput instance to GConfigs:
+Use output_fmt to change the defaults:
 
 ```python
-from gconfigs.gconfigs import GConfigs, ValueOutput
+import gconfigs
+from gconfigs import ValueOutput
+
+envs = gconfigs.envs(output_fmt=ValueOutput(list_sep="|"))
+```
+
+It also works with your own backend:
+
+```python
+from gconfigs import GConfigs, ValueOutput
 
 
 class DictBackend:
@@ -329,7 +387,7 @@ class DictBackend:
     def keys(self):
         return self.data.keys()
 
-    def get(self, key, **backend_kwargs):
+    def get(self, key):
         if key not in self.data:
             raise KeyError(f"{key} not set")
         return self.data[key]
@@ -365,19 +423,22 @@ print(envs.json())
 Notes:
 
 - Iteration yields namedtuples with key and value fields
-- Use .iterator() when you need a fresh independent iterator
+- Each iteration is independent, so nested loops over the same instance work
+- `key in configs` agrees with reading the key, including TOML tables and paths in local_file
 
 ## Error Behavior
 
 Typical exceptions you may see:
 
-- KeyError for missing environment variable or missing dotenv key
+- KeyError for missing environment variables, or missing keys in dotenv, INI and TOML files
 - FileNotFoundError for missing paths/files in file backends
-- PermissionError for unreadable files in local_file backend
-- ValueError for invalid cast values. The message tells the key and the type,
-  but never the value, because it may be a secret
+- PermissionError for files that can't be read, and for symlinks to outside of a local_files directory
+- CastError (a ValueError) for invalid cast values. The message tells the key and
+  the type, but never the value, because it may be a secret
+- ValueError for files with invalid syntax or encoding
 
-Use default=... to avoid exceptions for missing keys when appropriate.
+Use default=... to avoid the exceptions about missing keys and files. The other
+ones are never hidden.
 
 ## Custom Backend
 
@@ -385,16 +446,25 @@ You can plug your own backend into `GConfigs`.
 
 Required backend methods:
 
-- get(key: str, **backend_kwargs)
-- keys()
+- get(key: str): returns the value. When the config doesn't exist it must raise
+  KeyError or FileNotFoundError, which is what makes `default` and `use_instead`
+  work. Any other exception is a failure and always reaches the user
+- keys(): returns an iterable with the available keys, or an empty one if that's not possible
 
 Optional: implement `__contains__` if `key in configs` can't be answered by
 looking for the key in `keys()`.
 
+`get` may have its own keyword arguments, `GConfigs` passes to it the ones it
+doesn't know: `configs("NAME", region="sa-east-1")` calls
+`backend.get("NAME", region="sa-east-1")`.
+
+There's nothing to inherit from. `gconfigs.Backend` is a `Protocol`, in case you
+want a type checker to verify your class.
+
 Example:
 
 ```python
-from gconfigs.gconfigs import GConfigs
+from gconfigs import GConfigs
 
 
 class DictBackend:
@@ -407,7 +477,7 @@ class DictBackend:
     def keys(self):
         return self.data.keys()
 
-    def get(self, key, **backend_kwargs):
+    def get(self, key):
         if key not in self.data:
             raise KeyError(f"{key} not set")
         return self.data[key]

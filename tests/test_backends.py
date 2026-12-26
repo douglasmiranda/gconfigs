@@ -1,6 +1,7 @@
 """Tests for `gconfigs.backends` package."""
 
 import os
+import traceback
 from pathlib import Path
 
 import pytest
@@ -144,20 +145,165 @@ def test_local_files_pattern_is_non_recursive(tmp_path):
         backend.get("nested/b.txt")
 
 
-def test_local_files_get_unreadable_file(monkeypatch, tmp_path):
-    """LocalFiles should raise PermissionError for unreadable target files."""
+def deny_access(path):
+    """Remove all permissions, or skip if it has no effect (Windows and root)."""
+    path.chmod(0)
+    try:
+        list(path.iterdir()) if path.is_dir() else path.read_bytes()
+    except PermissionError:
+        return
+    path.chmod(0o700)
+    pytest.skip("This user or system ignores file permissions.")
+
+
+@pytest.fixture
+def unreadable_file(tmp_path):
     filepath = tmp_path / "configs" / "password"
-    filepath.parent.mkdir(parents=True)
+    filepath.parent.mkdir()
+    filepath.write_text("[a]\nb=top-secret")
+    deny_access(filepath)
+    return filepath
+
+
+@pytest.fixture
+def file_in_locked_directory(tmp_path):
+    filepath = tmp_path / "locked" / "password"
+    filepath.parent.mkdir()
     filepath.write_text("top-secret")
+    deny_access(filepath.parent)
+    yield filepath
+    filepath.parent.chmod(0o700)
 
-    def deny_read_access(_path, mode):
-        return False if mode == os.R_OK else os.access(_path, mode)
 
-    monkeypatch.setattr(os, "access", deny_read_access)
+def test_unreadable_files_raise_permission_error(unreadable_file):
+    with pytest.raises(PermissionError, match=r".*not readable.*"):
+        LocalFiles(path=unreadable_file.parent).get(unreadable_file.name)
+    with pytest.raises(PermissionError, match=r".*not readable.*"):
+        File().get(str(unreadable_file))
+    with pytest.raises(PermissionError, match=r".*not readable.*"):
+        DotEnv(unreadable_file)
+    with pytest.raises(PermissionError, match=r".*not readable.*"):
+        INIFile(unreadable_file)
+    with pytest.raises(PermissionError, match=r".*not readable.*"):
+        TOMLFile(unreadable_file)
 
-    backend = LocalFiles(path=filepath.parent)
+
+def test_locked_directory_does_not_look_like_a_missing_file(file_in_locked_directory):
+    """`Path.exists` returns False in this case since Python 3.14."""
+    path = file_in_locked_directory
     with pytest.raises(PermissionError):
-        backend.get(filepath.name)
+        File().get(str(path))
+    with pytest.raises(PermissionError):
+        str(path) in File()
+    with pytest.raises(PermissionError):
+        LocalFiles(path=path.parent).get(path.name)
+    with pytest.raises(PermissionError):
+        LocalFiles(path=path.parent / "nested")
+
+
+@pytest.mark.parametrize("key", ["", ".", "..", "directory", "missing"])
+def test_local_files_invalid_keys_are_missing_configs(tmp_path, key):
+    (tmp_path / "directory").mkdir()
+    backend = LocalFiles(path=tmp_path)
+
+    assert key not in backend
+    with pytest.raises(FileNotFoundError):
+        backend.get(key)
+
+
+def test_file_path_through_a_file_is_missing(tmp_path):
+    (tmp_path / "file").write_text("content")
+    path = str(tmp_path / "file" / "nested")
+
+    assert path not in File()
+    with pytest.raises(FileNotFoundError):
+        File().get(path)
+
+
+def test_file_contains(tmp_path):
+    (tmp_path / "file").write_text("content")
+    assert str(tmp_path / "file") in File()
+    assert tmp_path / "file" in File()
+    assert str(tmp_path / "missing") not in File()
+
+    assert "" not in File()
+    with pytest.raises(FileNotFoundError):
+        File().get("")
+
+
+def test_file_directory_is_not_a_missing_file(tmp_path):
+    """Docker creates a directory when the file to be mounted doesn't exist."""
+    assert str(tmp_path) in File()
+    # it's PermissionError on Windows
+    with pytest.raises((IsADirectoryError, PermissionError)):
+        File().get(str(tmp_path))
+
+
+def test_toml_contains_agrees_with_get():
+    backend = TOMLFile("./tests/files/config-files/.toml")
+    assert "database" in backend
+    assert "database.pool.size" in backend
+    assert "database.missing" not in backend
+    assert None not in backend
+
+
+@pytest.mark.parametrize(
+    "backend", [LocalEnv(), File(), DotEnv("./tests/files/config-files/.env")]
+)
+def test_builtin_backends_reject_unknown_options(backend):
+    with pytest.raises(TypeError, match=r".*unexpected keyword argument 'csat'.*"):
+        backend.get("KEY", csat=bool)
+
+
+def test_files_are_utf8_with_or_without_bom(tmp_path):
+    path = tmp_path / "config"
+    for bom in (b"", b"\xef\xbb\xbf"):
+        path.write_bytes(bom + "[a]\nb=sençã".encode())
+        assert INIFile(path).get("a.b") == "sençã"
+        path.write_bytes(bom + "NAME=sençã".encode())
+        assert DotEnv(path).get("NAME") == "sençã"
+        assert File().get(str(path)) == "NAME=sençã"
+        assert LocalFiles(tmp_path).get("config") == "NAME=sençã"
+
+
+def test_files_with_another_encoding(tmp_path):
+    path = tmp_path / "config"
+    path.write_bytes("a.b=sençã".encode("latin-1"))
+
+    assert DotEnv(path, encoding="latin-1").get("a.b") == "sençã"
+    assert File(encoding="latin-1").get(str(path)) == "a.b=sençã"
+    assert LocalFiles(tmp_path, encoding="latin-1").get("config") == "a.b=sençã"
+    for backend_class in (DotEnv, INIFile, TOMLFile):
+        with pytest.raises(ValueError, match=r".*config as utf-8.*") as exc_info:
+            backend_class(path)
+        # UnicodeDecodeError has all the content of the file
+        assert not isinstance(exc_info.value, UnicodeDecodeError)
+        assert exc_info.value.__context__ is None
+
+    path.write_bytes("[a]\nb=sençã".encode("latin-1"))
+    assert INIFile(path, encoding="latin-1").get("a.b") == "sençã"
+
+
+@pytest.mark.parametrize(
+    ("backend_class", "content", "error"),
+    [
+        (INIFile, "password=hunter2", "line 1"),
+        (INIFile, "[a]\nb=1\nhunter2", "Invalid lines: 3"),
+        (INIFile, "[a]\nb=hunter2\n[a]", "Duplicated section 'a' on line 3"),
+        (INIFile, "[a]\nb=hunter2\nb=1", "Duplicated option 'a.b' on line 3"),
+        (TOMLFile, "a = 'hunter2'\nb = [1", "Could not parse .*broken"),
+    ],
+)
+def test_syntax_errors_do_not_expose_the_content(
+    tmp_path, backend_class, content, error
+):
+    (tmp_path / "broken").write_text(content)
+    with pytest.raises(ValueError, match=error) as exc_info:
+        backend_class(tmp_path / "broken")
+    assert "hunter2" not in "".join(traceback.format_exception(exc_info.value))
+    # tomllib and configparser exceptions have the content in their attributes
+    assert exc_info.value.__context__ is None
+    assert not hasattr(exc_info.value, "doc")
 
 
 def test_dotenv():
@@ -219,8 +365,6 @@ def test_dotenv_matching_quotes_are_removed(tmp_path):
         "SINGLE='abc'\n"
         'PADDED="  keep spaces  "\n'
         'EMPTY=""\n'
-        "MISMATCHED=\"abc'\n"
-        'ONLY_ONE="\n'
         'NOT_AT_START= "abc"\n'
         'JSON={"a": "b"}\n'
         'HASH="abc#123"\n'
@@ -232,12 +376,58 @@ def test_dotenv_matching_quotes_are_removed(tmp_path):
     assert backend.get("SINGLE") == "abc"
     assert backend.get("PADDED") == "  keep spaces  "
     assert backend.get("EMPTY") == ""
-    assert backend.get("MISMATCHED") == "\"abc'"
-    assert backend.get("ONLY_ONE") == '"'
-    assert backend.get("NOT_AT_START") == ' "abc"'
+    assert backend.get("NOT_AT_START") == "abc"
     assert backend.get("JSON") == '{"a": "b"}'
     assert backend.get("HASH") == "abc#123"
     assert backend.get("SPACE_AFTER") == "abc"
+
+
+def load_dotenv(tmp_path, content):
+    (tmp_path / ".env").write_text(content)
+    return DotEnv(tmp_path / ".env")
+
+
+def test_dotenv_multiline_values(tmp_path):
+    key = "-----BEGIN KEY-----\nMIIabc=\n  # DEBUG=true==\n\n-----END KEY-----"
+    for quote in "\"'":
+        backend = load_dotenv(
+            tmp_path, f"A=1\nKEY={quote}{key}{quote} # comment\nB=2\nC={quote}{quote}"
+        )
+        assert {k: backend.get(k) for k in backend.keys()} == {
+            "A": "1",
+            "KEY": key,
+            "B": "2",
+            "C": "",
+        }
+
+
+def test_dotenv_windows_line_endings(tmp_path):
+    (tmp_path / ".env").write_bytes(b'A="1"\r\nB="x\r\ny"\r\nC=2\r\n')
+    backend = DotEnv(tmp_path / ".env")
+    assert [backend.get(key) for key in "ABC"] == ["1", "x\ny", "2"]
+
+
+def test_dotenv_comments_are_only_supported_after_quotes(tmp_path):
+    backend = load_dotenv(tmp_path, 'A="a # b" # it\'s a "comment"\nB=a # b\n')
+    assert backend.get("A") == "a # b"
+    assert backend.get("B") == "a # b"
+
+
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        ('OK=1\nA="hunter2', "closing quote.*starts on line 2"),
+        ("A=\"hunter2'\nB=2", "closing quote.*starts on line 1"),
+        # these would swallow or cut values silently
+        ('A="hunter2\nB="b"\n', "line 2 .*starts on line 1"),
+        ('A="hunter2"b\nC=1\nD=2"\n', "Unexpected text.*line 1 "),
+        ('A="{"hunter2": " # b"}"', "Unexpected text.*other type of quote"),
+    ],
+)
+def test_dotenv_invalid_quotes(tmp_path, content, error):
+    with pytest.raises(ValueError, match=error) as exc_info:
+        load_dotenv(tmp_path, content)
+    assert "hunter2" not in "".join(traceback.format_exception(exc_info.value))
 
 
 def test_file_keys_returns_empty_tuple():
@@ -258,20 +448,6 @@ def test_file_get_missing_file():
 
     with pytest.raises(FileNotFoundError):
         backend.get("./tests/files/local_file/NON-EXISTENT-FILE")
-
-
-def test_file_get_unreadable_file(monkeypatch, tmp_path):
-    filepath = tmp_path / "password"
-    filepath.write_text("top-secret")
-
-    def deny_read_access(_path, mode):
-        return False if mode == os.R_OK else os.access(_path, mode)
-
-    monkeypatch.setattr(os, "access", deny_read_access)
-
-    backend = File()
-    with pytest.raises(PermissionError):
-        backend.get(str(filepath))
 
 
 def test_ini_file():
@@ -400,7 +576,7 @@ def test_toml_file_empty_table_name(tmp_path):
 @pytest.mark.parametrize(
     ("backend_class", "content", "broken_content"),
     [
-        (DotEnv, "a.b=1", None),
+        (DotEnv, "a.b=1", "a='"),
         (INIFile, "[a]\nb=1", "b=1"),
         (TOMLFile, "[a]\nb='1'", "b="),
     ],
@@ -416,8 +592,7 @@ def test_failed_load_file_keeps_previous_data(
         backend.load_file(tmp_path / "missing")
     assert backend.get("a.b") == "1"
 
-    if broken_content:
-        (tmp_path / "broken").write_text(broken_content)
-        with pytest.raises(Exception, match=r".+"):
-            backend.load_file(tmp_path / "broken")
-        assert backend.get("a.b") == "1"
+    (tmp_path / "broken").write_text(broken_content)
+    with pytest.raises(ValueError):
+        backend.load_file(tmp_path / "broken")
+    assert backend.get("a.b") == "1"
