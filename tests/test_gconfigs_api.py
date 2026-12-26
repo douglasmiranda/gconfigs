@@ -5,7 +5,11 @@ talk before changing the way it's implemented.
 """
 
 import json
+import shutil
+import subprocess
+import sys
 import traceback
+from pathlib import Path
 
 import pytest
 
@@ -31,6 +35,20 @@ def test_bad_instatiation():
 
     with pytest.raises(TypeError, match=r".*required positional argument: 'backend'.*"):
         GConfigs()
+
+
+def test_package_works_when_copied_into_a_project(tmp_path):
+    """The README recommends it, so it can't depend on the package metadata."""
+    shutil.copytree(Path(gconfigs.__file__).parent, tmp_path / "gconfigs")
+    # -S: without site-packages, where gconfigs is installed
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", "import gconfigs; print(gconfigs.__version__)"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.stdout.strip() == "0+unknown", result.stderr
 
 
 def test_defaults():

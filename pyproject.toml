@@ -35,8 +35,8 @@ readme = "README.md"
 
 [project.urls]
 Repository = "https://github.com/douglasmiranda/gconfigs"
-Documentation = "https://github.com/douglasmiranda/gconfigs/blob/main/README.md"
-Changelog = "https://github.com/douglasmiranda/gconfigs/blob/main/CHANGELOG"
+Documentation = "https://github.com/douglasmiranda/gconfigs/blob/master/README.md"
+Changelog = "https://github.com/douglasmiranda/gconfigs/tree/master/CHANGELOG"
 Releases = "https://github.com/douglasmiranda/gconfigs/releases"
 PyPI = "https://pypi.org/project/gconfigs"
 

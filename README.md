@@ -123,6 +123,7 @@ db_port = ini("database.port", cast=int)
 INI parser behavior:
 
 - Keys use section.option format
+- Option names are case insensitive, section names are not
 - Section and option names may contain dots (e.g. `[app.db]` -> `app.db.host`)
 - Values are read as strings by default
 - Values are read literally, without interpolation (`%` and `%(name)s` are kept as is)
@@ -158,7 +159,8 @@ Dotenv parser behavior:
 - Accepts an optional `export ` prefix before the key (`export KEY=value`)
 - Preserves value whitespace (except trailing newline characters)
 - Removes one pair of matching quotes when the value starts and ends with the
-  same quote character (`KEY="value"` or `KEY='value'` -> `value`)
+  same quote character (`KEY="value"` or `KEY='value'` -> `value`),
+  whitespace after the closing quote is ignored
 - No escape sequences or inline comments (`#` is part of the value)
 - Last duplicated key wins
 
@@ -178,9 +180,9 @@ How it works:
 
 - Relative file path is the config key
 - File content is the config value
-- Optional pattern argument filters which files are considered
+- Optional pattern argument filters which files are considered, both when listing and when reading a key
 - Keys are file names directly inside the configured base path
-- Reads are restricted to the configured base path (path traversal like `../secret` is blocked)
+- Reads are restricted to the configured base path (path traversal like `../secret` and symlinks to outside are blocked)
 - Recursive access is intentionally not supported (nested paths like `nested/key.txt` are rejected)
 
 ```python
@@ -197,6 +199,9 @@ import gconfigs
 secrets = gconfigs.local_file()
 token = secrets("/run/secrets/SERVICE_TOKEN")
 ```
+
+The key is a path and any readable file is accepted, so don't build it from
+untrusted input. Use `local_files` when reads must stay inside a directory.
 
 ## Common Patterns
 
@@ -369,7 +374,8 @@ Typical exceptions you may see:
 - KeyError for missing environment variable or missing dotenv key
 - FileNotFoundError for missing paths/files in file backends
 - PermissionError for unreadable files in local_file backend
-- ValueError for invalid cast values
+- ValueError for invalid cast values. The message tells the key and the type,
+  but never the value, because it may be a secret
 
 Use default=... to avoid exceptions for missing keys when appropriate.
 
@@ -381,6 +387,9 @@ Required backend methods:
 
 - get(key: str, **backend_kwargs)
 - keys()
+
+Optional: implement `__contains__` if `key in configs` can't be answered by
+looking for the key in `keys()`.
 
 Example:
 
