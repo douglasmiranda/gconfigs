@@ -52,7 +52,7 @@ tasks:
       # Strictly checks formatting (e.g., line lengths, quotes, spacing)
       - uv run ruff format --check --diff
       # Checks for code quality issues (e.g., unused imports, undefined names)
-      - uv run ruff check
+      - uv run ruff check --no-fix
 
   create-changelog:
     desc: Create a new changelog entry.
