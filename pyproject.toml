@@ -45,7 +45,7 @@ dev = [{ include-group = "test" }, "ruff>=0.15.12"]
 test = ["pytest>=9.0.3", "pytest-cov>=7.1.0"]
 
 [build-system]
-requires = ["uv_build>=0.8.0,<0.9.0"]
+requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
 
 [tool.uv]

@@ -1,10 +1,21 @@
-from .backends import DotEnv, File, INIFile, LocalEnv, LocalFiles, TOMLFile
-from .gconfigs import GConfigs
+from .backends import (
+    DEFAULT_ENCODING,
+    DotEnv,
+    File,
+    INIFile,
+    LocalEnv,
+    LocalFiles,
+    StrPath,
+    TOMLFile,
+)
+from .gconfigs import GConfigs, OutputFormatter
 
 
-def envs():
+def envs(*, output_fmt: OutputFormatter | None = None) -> GConfigs:
     """Provides access to environment variables available in the system.
 
+    Args:
+        output_fmt (ValueOutput): Changes the default way values are formatted and casted.
     Returns:
         GConfigs: An instance of GConfigs with LocalEnv backend and object_type_name 'EnvironmentVariable'.
 
@@ -16,14 +27,23 @@ def envs():
         print("HOME:", home)
         ```
     """
-    return GConfigs(backend=LocalEnv, object_type_name="EnvironmentVariable")
+    return GConfigs(
+        backend=LocalEnv, output_fmt=output_fmt, object_type_name="EnvironmentVariable"
+    )
 
 
-def dotenvs(filepath=".env"):
+def dotenvs(
+    filepath: StrPath = ".env",
+    *,
+    encoding: str = DEFAULT_ENCODING,
+    output_fmt: OutputFormatter | None = None,
+) -> GConfigs:
     """Provides access to environment variables defined in a .env file.
 
     Args:
         filepath (str): The path to the .env file. Defaults to ".env".
+        encoding (str): The encoding of the file. Defaults to UTF-8, with or without BOM.
+        output_fmt (ValueOutput): Changes the default way values are formatted and casted.
     Returns:
         GConfigs: An instance of GConfigs with DotEnv backend and object_type_name 'DotEnvConfig'.
 
@@ -35,15 +55,27 @@ def dotenvs(filepath=".env"):
         print("MY_CONFIG:", my_config)
         ```
     """
-    return GConfigs(backend=DotEnv(filepath=filepath), object_type_name="DotEnvConfig")
+    return GConfigs(
+        backend=DotEnv(filepath=filepath, encoding=encoding),
+        output_fmt=output_fmt,
+        object_type_name="DotEnvConfig",
+    )
 
 
-def local_files(path="/run/configs", pattern="*"):
+def local_files(
+    path: StrPath = "/run/configs",
+    pattern: str = "*",
+    *,
+    encoding: str = DEFAULT_ENCODING,
+    output_fmt: OutputFormatter | None = None,
+) -> GConfigs:
     """Provides access to files in a local directory, which is useful for accessing mounted files in containerized environments.
 
     Args:
         path (str): The path to the directory containing the files. Defaults to "/run/configs".
         pattern (str): The glob pattern to match files. Defaults to "*", which matches all files.
+        encoding (str): The encoding of the file. Defaults to UTF-8, with or without BOM.
+        output_fmt (ValueOutput): Changes the default way values are formatted and casted.
     Returns:
         GConfigs: An instance of GConfigs with LocalFiles backend and object_type_name 'Config'.
 
@@ -56,14 +88,20 @@ def local_files(path="/run/configs", pattern="*"):
         ```
     """
     return GConfigs(
-        backend=LocalFiles(path=path, pattern=pattern),
+        backend=LocalFiles(path=path, pattern=pattern, encoding=encoding),
+        output_fmt=output_fmt,
         object_type_name="Config",
     )
 
 
-def local_file():
+def local_file(
+    *, encoding: str = DEFAULT_ENCODING, output_fmt: OutputFormatter | None = None
+) -> GConfigs:
     """Provides access to a single local file, which is useful for accessing mounted files in containerized environments.
 
+    Args:
+        encoding (str): The encoding of the file. Defaults to UTF-8, with or without BOM.
+        output_fmt (ValueOutput): Changes the default way values are formatted and casted.
     Returns:
         GConfigs: An instance of GConfigs with File backend and object_type_name 'FileConfig'.
 
@@ -75,14 +113,25 @@ def local_file():
         print("PASSWORD:", password)
         ```
     """
-    return GConfigs(backend=File(), object_type_name="FileConfig")
+    return GConfigs(
+        backend=File(encoding=encoding),
+        output_fmt=output_fmt,
+        object_type_name="FileConfig",
+    )
 
 
-def ini_file(filepath=".ini"):
+def ini_file(
+    filepath: StrPath = ".ini",
+    *,
+    encoding: str = DEFAULT_ENCODING,
+    output_fmt: OutputFormatter | None = None,
+) -> GConfigs:
     """Provides access to configuration values defined in an .ini file.
 
     Args:
         filepath (str): The path to the .ini file. Defaults to ".ini".
+        encoding (str): The encoding of the file. Defaults to UTF-8, with or without BOM.
+        output_fmt (ValueOutput): Changes the default way values are formatted and casted.
     Returns:
         GConfigs: An instance of GConfigs with INIFile backend and object_type_name 'INIConfig'.
 
@@ -94,14 +143,21 @@ def ini_file(filepath=".ini"):
         print("app.name:", app_name)
         ```
     """
-    return GConfigs(backend=INIFile(filepath=filepath), object_type_name="INIConfig")
+    return GConfigs(
+        backend=INIFile(filepath=filepath, encoding=encoding),
+        output_fmt=output_fmt,
+        object_type_name="INIConfig",
+    )
 
 
-def toml_file(filepath=".toml"):
+def toml_file(
+    filepath: StrPath = ".toml", *, output_fmt: OutputFormatter | None = None
+) -> GConfigs:
     """Provides access to configuration values defined in a .toml file.
 
     Args:
         filepath (str): The path to the .toml file. Defaults to ".toml".
+        output_fmt (ValueOutput): Changes the default way values are formatted and casted.
     Returns:
         GConfigs: An instance of GConfigs with TOMLFile backend and object_type_name 'TOMLConfig'.
 
@@ -113,4 +169,8 @@ def toml_file(filepath=".toml"):
         print("app.name:", app_name)
         ```
     """
-    return GConfigs(backend=TOMLFile(filepath=filepath), object_type_name="TOMLConfig")
+    return GConfigs(
+        backend=TOMLFile(filepath=filepath),
+        output_fmt=output_fmt,
+        object_type_name="TOMLConfig",
+    )

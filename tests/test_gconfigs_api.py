@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 import gconfigs as gconfigs
-from gconfigs.gconfigs import GConfigs, ValueOutput
+from gconfigs import CastError, GConfigs, ValueOutput
 
 from . import DummyBackend
 
@@ -68,7 +68,6 @@ def test_defaults():
     configs.output_fmt
     # iterator
     configs.iterator
-    configs.__next__
     configs.__iter__
     # utilities
     configs.json
@@ -409,11 +408,13 @@ def test_iterator():
             "Looks like the namedtuple is not being properly created."
         )
 
-    # after an iterate in forloops it should have nothing left for next()
-    with pytest.raises(StopIteration):
-        next(configs)
+    # each iteration is independent
+    keys = [config.key for config in configs]
+    assert [(a.key, b.key) for a in configs for b in configs] == [
+        (a, b) for a in keys for b in keys
+    ]
 
-    # but it's possible to iterator as many as you can with `self.iterator()`
+    # `self.iterator()` does the same
     iter_configs = configs.iterator()
     for config in iter_configs:
         assert config
@@ -432,10 +433,6 @@ def test_json():
     # let's turn the json_ into a dict so we can see if it preserved all the configs
     configs_data = json.loads(json_)
     assert all(key in configs.backend.data for key in configs_data)
-
-    assert next(configs), (
-        "If `configs` is not iterable after `configs.json()` it's because it's not using the iterator properly."
-    )
 
 
 def test_json_toml_dates(tmp_path):
@@ -758,9 +755,151 @@ def test_cast_errors_tell_which_config_failed():
     with pytest.raises(ValueError) as exc_info:
         configs("NON-EXISTENT-CONFIG", use_instead="CONFIG-1", cast=int)
 
-    assert "Config key: 'CONFIG-1'" in "".join(
-        traceback.format_exception(exc_info.value)
+    assert str(exc_info.value) == (
+        "Could not cast 'CONFIG-1' to int: it raised ValueError"
     )
+
+
+def test_cast_error_raised_by_custom_function():
+    configs = GConfigs(backend=DummyBackend)
+
+    def port(value):
+        try:
+            return int(value)
+        except ValueError:
+            raise CastError("must be between 1 and 65535")  # noqa: B904
+
+    with pytest.raises(CastError) as exc_info:
+        configs("CONFIG-1", cast=port)
+
+    error = exc_info.value
+    assert (
+        str(error) == "Could not cast 'CONFIG-1' to port: must be between 1 and 65535"
+    )
+    assert (error.key, error.target) == ("CONFIG-1", "port")
+    # the ValueError being handled has the value in its message
+    assert_not_exposed("invalid literal", error)
+
+
+def test_cast_error_keeps_the_key_of_the_config_that_failed():
+    configs = GConfigs(backend=DummyBackend)
+
+    def read_another(value):
+        return configs("CONFIG-1", cast=int)
+
+    with pytest.raises(CastError, match=r"Could not cast 'CONFIG-1' to int.*"):
+        configs("CONFIG-TRUE", cast=read_another)
+
+
+def test_cast_error_messages():
+    assert str(CastError()) == "Could not cast the value"
+    assert str(CastError("why")) == "Could not cast the value: why"
+    assert str(CastError(key="K", target="int")) == "Could not cast 'K' to int"
+
+
+@pytest.mark.parametrize("cast", [int, float, bool, dict, _parse_port])
+@pytest.mark.parametrize("value", ["", "  "])
+def test_cast_error_tells_when_the_value_is_empty(cast, value):
+    with pytest.raises(CastError, match=r": the value is empty"):
+        ValueOutput().format_value(value, cast=cast)
+
+
+def test_cast_boolean_empty_can_be_a_custom_value():
+    out_fmt = ValueOutput(bool_values=(("1", ""),))
+    assert out_fmt.format_value("", cast=bool) is False
+
+
+def test_cast_must_be_callable():
+    with pytest.raises(TypeError, match=r"'cast' must be a type or a function.*"):
+        ValueOutput().format_value("1", cast="int")
+
+
+def test_cast_number_suspicious_values():
+    """Backends with native types, like TOML, return these."""
+    out_fmt = ValueOutput()
+    assert out_fmt.format_value(2, cast=int) == 2
+    assert out_fmt.format_value(2.0, cast=int) == 2
+    assert out_fmt.format_value(2, cast=float) == 2.0
+    for value, cast in ((True, int), (True, float), (1.9, int), (float("inf"), int)):
+        with pytest.raises(CastError):
+            out_fmt.format_value(value, cast=cast)
+
+
+def test_cast_sequences_drop_empty_items():
+    out_fmt = ValueOutput()
+    assert out_fmt.format_value("a.com, ,b.com,", cast=list) == ["a.com", "b.com"]
+    assert out_fmt.format_value(",", cast=tuple) == ()
+    # JSON style is explicit
+    assert out_fmt.format_value('["a", ""]', cast=list) == ["a", ""]
+
+
+@pytest.mark.parametrize(
+    "error", [PermissionError("denied"), RuntimeError("bug"), ValueError("decode")]
+)
+def test_default_and_use_instead_do_not_hide_failures(error):
+    class FailingBackend:
+        def keys(self):
+            return ()
+
+        def get(self, key):
+            if key == "MISSING":
+                raise KeyError(key)
+            raise error
+
+    configs = GConfigs(backend=FailingBackend)
+    with pytest.raises(type(error)):
+        configs("KEY", default="insecure")
+    with pytest.raises(type(error)):
+        configs("KEY", use_instead="MISSING", default="insecure")
+    with pytest.raises(type(error)):
+        configs("MISSING", use_instead="KEY", default="insecure")
+    assert configs("MISSING", default="default") == "default"
+
+
+def test_misspelled_option_is_not_ignored(monkeypatch):
+    monkeypatch.setenv("GCONFIGS_DEBUG", "false")
+    with pytest.raises(TypeError, match=r".*'csat'.*"):
+        gconfigs.envs()("GCONFIGS_DEBUG", default=False, csat=bool)
+
+
+def test_missing_key_and_use_instead_are_both_in_the_error():
+    configs = GConfigs(backend=DummyBackend)
+    with pytest.raises(KeyError) as exc_info:
+        configs("FIRST", use_instead="SECOND")
+    message = "".join(traceback.format_exception(exc_info.value))
+    assert "'FIRST'" in message
+    assert "'SECOND' not set" in message
+
+
+def test_use_instead_accepts_a_path(tmp_path):
+    (tmp_path / "NEW").write_text("new")
+    file = gconfigs.local_file()
+    assert file(tmp_path / "OLD", use_instead=tmp_path / "NEW") == "new"
+    with pytest.raises(CastError) as exc_info:
+        file(tmp_path / "NEW", cast=int)
+    assert exc_info.value.key == str(tmp_path / "NEW")
+
+
+def test_api_accepts_output_fmt(tmp_path):
+    (tmp_path / "file").write_text("")
+    fmt = ValueOutput(list_sep="|")
+    for configs in (
+        gconfigs.envs(output_fmt=fmt),
+        gconfigs.dotenvs(tmp_path / "file", output_fmt=fmt),
+        gconfigs.ini_file(tmp_path / "file", output_fmt=fmt),
+        gconfigs.toml_file(tmp_path / "file", output_fmt=fmt),
+        gconfigs.local_files(tmp_path, output_fmt=fmt),
+        gconfigs.local_file(output_fmt=fmt),
+    ):
+        assert configs.output_fmt is fmt
+
+
+def test_overriding_get_also_changes_the_call():
+    class Upper(GConfigs):
+        def get(self, key, **kwargs):
+            return super().get(key, **kwargs).upper()
+
+    assert Upper(backend=DummyBackend)("CONFIG-1") == "CONFIG-1"
 
 
 def test_cast_json_style_errors_are_always_value_errors():
