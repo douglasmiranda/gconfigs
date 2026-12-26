@@ -1,5 +1,6 @@
 import json
 from collections import namedtuple
+from datetime import date, time
 
 
 class NoValue:
@@ -17,14 +18,14 @@ class GConfigs:
             backend: Backend / parser of configs. A simple class implementing `get` and `keys` methods.
                 `gconfigs.backends` for more information.
             object_type_name (str): Simply a nice name for our key value named tuple.
-            output_fmt (class): An instance of
+            output_fmt (ValueOutput): Formats and casts the values. Defaults to `ValueOutput()`.
         """
         if not (hasattr(backend, "get") and hasattr(backend, "keys")):
             raise AttributeError(
                 "'backend' class must have at least the methods 'get' and 'keys'."
             )
 
-        self.backend = backend() if callable(backend) else backend
+        self.backend = backend() if isinstance(backend, type) else backend
         if output_fmt is None:
             output_fmt = ValueOutput()
         self.output_fmt = output_fmt
@@ -66,7 +67,7 @@ class GConfigs:
         # This may seem a generic try/except but I'm actually catching the
         # specific Exception that you will implement in your backend.
         except Exception as e:
-            if use_instead is not NOTSET:
+            if use_instead is not NOTSET and use_instead is not None:
                 return self.get(
                     use_instead,
                     default=default,
@@ -87,9 +88,13 @@ class GConfigs:
 
             value = default
 
-        value = self.output_fmt.format_value(value, strip, cast, list_sep, bool_values)
-
-        return value
+        try:
+            return self.output_fmt.format_value(
+                value, strip, cast, list_sep, bool_values
+            )
+        except ValueError as e:
+            e.add_note(f"Config key: '{key}'")
+            raise
 
     def json(self):
         """Returns json parsed data of all available data."""
@@ -97,7 +102,12 @@ class GConfigs:
         def set_default(obj):
             if isinstance(obj, set):
                 return list(obj)
-            raise TypeError
+            # TOML has native dates
+            if isinstance(obj, (date, time)):
+                return obj.isoformat()
+            raise TypeError(
+                f"Values of type {type(obj).__name__} can't be used in JSON."
+            )
 
         return json.dumps(
             {item.key: item.value for item in self.iterator()}, default=set_default
@@ -119,6 +129,8 @@ class GConfigs:
         return self
 
     def __contains__(self, key):
+        if hasattr(self.backend, "__contains__"):
+            return key in self.backend
         return key in self.backend.keys()
 
     def __len__(self):
@@ -136,6 +148,22 @@ BOOL_VALUES = (
     ("y", "n"),
     ("on", "off"),
 )
+
+
+def _cast_name(cast):
+    return getattr(cast, "__name__", type(cast).__name__)
+
+
+def _load_json(value, type_name):
+    """`json.loads` with errors that don't carry the value (`JSONDecodeError.doc`)."""
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError as e:
+        error = f"{e.msg}: line {e.lineno} column {e.colno}"
+    except RecursionError:
+        error = "Too many nested levels"
+
+    raise ValueError(f"Could not cast the value to {type_name}. {error}.")
 
 
 class ValueOutput:
@@ -198,10 +226,15 @@ class ValueOutput:
 
         try:
             return cast(value)
-        except Exception as e:
-            raise ValueError(
-                f"Could not cast the value '{value}' to {cast}. Error: {e}"
-            ) from e
+        except Exception as e:  # noqa: BLE001
+            error_name = type(e).__name__
+
+        # The original message is left out because it usually contains the value
+        # (e.g. `int("secret")`). Raising outside of the `except` block also keeps
+        # the original exception out of `__context__`.
+        raise ValueError(
+            f"Could not cast the value to {_cast_name(cast)}. It raised {error_name}."
+        )
 
     def _cast_bool(self, value, bool_values):
         if isinstance(value, bool):
@@ -215,19 +248,21 @@ class ValueOutput:
                 if val == str(false_val).lower():
                     return False
 
-        raise ValueError(f"Could not cast the value '{value}' to boolean.")
+        raise ValueError("Could not cast the value to boolean.")
 
     def _split_sequence(self, value, list_sep, type_name):
         if isinstance(value, (list, tuple, set)):
             return list(value)
 
         if not isinstance(value, str):
-            raise ValueError(f"Could not cast the value '{value}' to {type_name}.")  # noqa: TRY004
+            raise ValueError(  # noqa: TRY004
+                f"Could not cast the value of type {type(value).__name__} to {type_name}."
+            )
 
         # Anything starting with "[" must be valid JSON, so typos raise instead
         # of silently becoming a single-item collection.
         if value.startswith("["):
-            return json.loads(value)
+            return _load_json(value, type_name)
 
         if not value.strip():
             return []
@@ -241,10 +276,16 @@ class ValueOutput:
         return tuple(self._split_sequence(value, list_sep, "tuple"))
 
     def _cast_set(self, value, list_sep):
-        return set(self._split_sequence(value, list_sep, "set"))
+        items = self._split_sequence(value, list_sep, "set")
+        try:
+            return set(items)
+        except TypeError:
+            pass
+
+        raise ValueError("Could not cast the value to set. All items must be hashable.")
 
     def _cast_dict(self, value):
         if isinstance(value, str) and value.startswith("{") and value.endswith("}"):
-            return json.loads(value)
+            return _load_json(value, "dict")
 
-        raise ValueError(f"Could not cast the value '{value}' to dict.")
+        raise ValueError("Could not cast the value to dict.")

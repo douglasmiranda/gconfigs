@@ -52,30 +52,27 @@ tasks:
       # Strictly checks formatting (e.g., line lengths, quotes, spacing)
       - uv run ruff format --check --diff
       # Checks for code quality issues (e.g., unused imports, undefined names)
-      - uv run ruff check
+      - uv run ruff check --no-fix
 
   create-changelog:
     desc: Create a new changelog entry.
     requires:
       vars: [ VERSION ]
-    vars:
-      LATEST_TAG:
-        sh: git describe --tags $(git rev-list --tags --max-count=1)
-      COMMITS_SINCE_LATEST_TAG:
-        sh: git log --pretty=format:"- %s [`%h`]({{.REPO_URL}}/commit/%H)" {{.LATEST_TAG}}..HEAD --no-merges
-      AUTO_GENERATED_NOTES:
-        sh: gh api repos/douglasmiranda/gconfigs/releases/generate-notes -f tag_name="{{.VERSION}}" --jq '.body'
+    # Commit subjects and PR titles are untrusted text. They must go straight from
+    # git/gh to the file: never put them in a template variable or in a shell string,
+    # because anything like $(...) in them would be executed.
+    env:
+      VERSION: "{{.VERSION}}"
+      COMMIT_FORMAT: "- %s [`%h`]({{.REPO_URL}}/commit/%H)"
     cmds:
       - |
-        cat <<EOF >> "CHANGELOG/{{.VERSION}}.md"
-        # {{.VERSION}} - $(date +%Y-%m-%d)
-
-        ## Commit Summary
-
-        {{.COMMITS_SINCE_LATEST_TAG}}
-
-        {{.AUTO_GENERATED_NOTES}}
-        EOF
+        file="CHANGELOG/$VERSION.md"
+        {
+          printf '# %s - %s\n\n## Commit Summary\n\n' "$VERSION" "$(date +%Y-%m-%d)" &&
+          git log --no-merges --pretty=format:"$COMMIT_FORMAT" "$(git describe --tags --abbrev=0)..HEAD" &&
+          printf '\n\n' &&
+          gh api repos/douglasmiranda/gconfigs/releases/generate-notes -f tag_name="$VERSION" --jq .body
+        } > "$file" || { rm -f "$file"; exit 1; }
     preconditions:
       - sh: "test -d CHANGELOG"
         msg: "CHANGELOG directory does not exist. Please create it before running this task."

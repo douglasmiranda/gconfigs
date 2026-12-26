@@ -5,6 +5,11 @@ talk before changing the way it's implemented.
 """
 
 import json
+import shutil
+import subprocess
+import sys
+import traceback
+from pathlib import Path
 
 import pytest
 
@@ -16,10 +21,12 @@ from . import DummyBackend
 
 def test_bad_instatiation():
     class MissingGet:
-        pass
+        def keys(self):
+            return ()
 
     class MissingKeys:
-        pass
+        def get(self, key):
+            return key
 
     with pytest.raises(AttributeError):
         GConfigs(backend=MissingGet)
@@ -28,6 +35,20 @@ def test_bad_instatiation():
 
     with pytest.raises(TypeError, match=r".*required positional argument: 'backend'.*"):
         GConfigs()
+
+
+def test_package_works_when_copied_into_a_project(tmp_path):
+    """The README recommends it, so it can't depend on the package metadata."""
+    shutil.copytree(Path(gconfigs.__file__).parent, tmp_path / "gconfigs")
+    # -S: without site-packages, where gconfigs is installed
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", "import gconfigs; print(gconfigs.__version__)"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.stdout.strip() == "0+unknown", result.stderr
 
 
 def test_defaults():
@@ -58,6 +79,48 @@ def test_defaults():
     assert configs.object_type_name == "KeyValue", (
         "'object_type_name' default value should be 'KeyValue'"
     )
+
+
+def test_api_uses_the_right_backend(tmp_path, monkeypatch):
+    monkeypatch.setenv("GCONFIGS_API_TEST", "from-env")
+    assert gconfigs.envs()("GCONFIGS_API_TEST") == "from-env"
+
+    (tmp_path / "custom.env").write_text("NAME=from-dotenv")
+    assert gconfigs.dotenvs(tmp_path / "custom.env")("NAME") == "from-dotenv"
+
+    (tmp_path / "custom.ini").write_text("[app]\nname=from-ini")
+    assert gconfigs.ini_file(tmp_path / "custom.ini")("app.name") == "from-ini"
+
+    (tmp_path / "custom.toml").write_text("name = 'from-toml'")
+    assert gconfigs.toml_file(tmp_path / "custom.toml")("name") == "from-toml"
+
+    (tmp_path / "PASSWORD").write_text("from-file\n")
+    assert gconfigs.local_file()(str(tmp_path / "PASSWORD")) == "from-file"
+
+    files = gconfigs.local_files(tmp_path, pattern="PASS*")
+    assert files("PASSWORD") == "from-file"
+    assert [item.key for item in files] == ["PASSWORD"]
+
+
+def test_backend_instance_is_never_called():
+    class CallableBackend(DummyBackend):
+        def __call__(self):
+            raise AssertionError("Only classes should be called.")
+
+    backend = CallableBackend()
+    assert GConfigs(backend=backend).backend is backend
+
+
+def test_contains_ini_option_is_case_insensitive_like_get(tmp_path):
+    (tmp_path / "settings.ini").write_text("[App]\nAPI_KEY = 1\n")
+    ini = gconfigs.ini_file(tmp_path / "settings.ini")
+
+    assert ini("App.API_KEY") == ini("App.api_key") == "1"
+    assert "App.API_KEY" in ini
+    assert "App.api_key" in ini
+    assert "App.other" not in ini
+    assert "invalid-key-format" not in ini
+    assert None not in ini
 
 
 def test_object_type_name():
@@ -224,6 +287,24 @@ def test_get_configs_use_instead():
         assert configs("NON-EXISTENT-CONFIG", use_instead="NON-EXISTENT-CONFIG-2")
 
 
+def test_get_default_and_use_instead_when_file_is_missing(tmp_path):
+    """File backends raise FileNotFoundError instead of KeyError."""
+    (tmp_path / "NEW").write_text("new")
+    files = gconfigs.local_files(tmp_path)
+    file = gconfigs.local_file()
+
+    assert files("OLD", default="default") == "default"
+    assert files("OLD", use_instead="NEW") == "new"
+    assert file(str(tmp_path / "OLD"), default="default") == "default"
+    assert file(str(tmp_path / "OLD"), use_instead=str(tmp_path / "NEW")) == "new"
+
+
+def test_get_use_instead_none_means_not_set():
+    configs = GConfigs(backend=DummyBackend)
+    with pytest.raises(KeyError, match=r".*'NOPE' not set.*"):
+        configs("NOPE", use_instead=None)
+
+
 def test_get_use_instead_attempts_only_once_then_raises_fallback_error():
     class FailingBackend:
         def __init__(self):
@@ -357,6 +438,29 @@ def test_json():
     )
 
 
+def test_json_toml_dates(tmp_path):
+    (tmp_path / "a.toml").write_text(
+        "d = 2020-01-02\nt = 03:04:05\ndt = 2020-01-02T03:04:05Z\n"
+    )
+    assert json.loads(gconfigs.toml_file(tmp_path / "a.toml").json()) == {
+        "d": "2020-01-02",
+        "t": "03:04:05",
+        "dt": "2020-01-02T03:04:05+00:00",
+    }
+
+
+def test_json_unsupported_type_tells_which_type():
+    class ObjectBackend:
+        def keys(self):
+            return ("A",)
+
+        def get(self, key):
+            return object()
+
+    with pytest.raises(TypeError, match=r".*type object.*"):
+        GConfigs(backend=ObjectBackend).json()
+
+
 # gconfigs.ValueOutput tests
 # CASTING TYPES TESTS
 
@@ -408,6 +512,16 @@ def test_cast_boolean_based_on_BOOLEAN_VALUES():
         out_fmt.format_value("invalid", cast=bool)
 
 
+def test_cast_boolean_custom_values():
+    pair = (("enabled", "disabled"),)
+    configs = GConfigs(backend=DummyBackend)
+    assert configs("NOPE", default="Enabled", cast=bool, bool_values=pair) is True
+    assert configs("NOPE", default="disabled", cast=bool, bool_values=pair) is False
+    # the given values replace the default ones
+    with pytest.raises(ValueError):
+        configs("NOPE", default="true", cast=bool, bool_values=pair)
+
+
 def test_cast_list_builtin_types():
     out_fmt = ValueOutput()
     assert out_fmt.format_value([1, 1.1, "a"], cast=list) == [1, 1.1, "a"]
@@ -423,6 +537,13 @@ def test_cast_list_list_separator():
     assert out_fmt.format_value("1;1.1;a", cast=list, list_sep=";") == ["1", "1.1", "a"]
     # if the value is not a string, it should just return the value as is, even if we pass a list_sep
     assert out_fmt.format_value([1, 1.1, "a"], cast=list, list_sep=";") == [1, 1.1, "a"]
+
+
+def test_cast_list_separator_from_value_output():
+    out_fmt = ValueOutput(list_sep="|")
+    assert out_fmt.format_value("a|b,c", cast=list) == ["a", "b,c"]
+    # the argument has precedence
+    assert out_fmt.format_value("a|b,c", cast=list, list_sep=",") == ["a|b", "c"]
 
 
 def test_cast_list_single_value_without_separator():
@@ -587,7 +708,7 @@ def test_custom_cast_function():
         raise ValueError("Invalid value for custom cast")
 
     assert out_fmt.format_value("custom", cast=custom_cast) == "casted"
-    with pytest.raises(ValueError, match=r".*Invalid value for custom cast.*"):
+    with pytest.raises(ValueError, match=r".*to custom_cast.*raised ValueError.*"):
         out_fmt.format_value("invalid", cast=custom_cast)
 
 
@@ -599,6 +720,55 @@ def test_custom_cast_decimal():
     assert out_fmt.format_value("1.1", cast=Decimal) == Decimal("1.1")
     with pytest.raises(ValueError, match=r".*Could not cast the value.*"):
         out_fmt.format_value("invalid", cast=Decimal)
+
+
+def assert_not_exposed(value, error):
+    assert value not in "".join(traceback.format_exception(error))
+    # not in tracebacks, but error trackers may look at these
+    assert error.__context__ is None
+    assert error.__cause__ is None
+    assert not hasattr(error, "doc")
+
+
+def _parse_port(value):
+    return int(value)
+
+
+@pytest.mark.parametrize("cast", [int, float, bool, dict, _parse_port])
+@pytest.mark.parametrize("value", ["hunter2", "[hunter2", "{hunter2}", '["hunter2", x'])
+def test_cast_errors_do_not_expose_the_value(cast, value):
+    """Values may be secrets and exceptions usually end up in logs."""
+    with pytest.raises(ValueError) as exc_info:
+        ValueOutput().format_value(value, cast=cast)
+
+    assert_not_exposed("hunter2", exc_info.value)
+
+
+@pytest.mark.parametrize("cast", [list, tuple, set])
+def test_cast_sequence_errors_do_not_expose_the_value(cast):
+    value = '["hunter2", x'
+    with pytest.raises(ValueError) as exc_info:
+        ValueOutput().format_value(value, cast=cast)
+
+    assert_not_exposed("hunter2", exc_info.value)
+
+
+def test_cast_errors_tell_which_config_failed():
+    configs = GConfigs(backend=DummyBackend)
+    with pytest.raises(ValueError) as exc_info:
+        configs("NON-EXISTENT-CONFIG", use_instead="CONFIG-1", cast=int)
+
+    assert "Config key: 'CONFIG-1'" in "".join(
+        traceback.format_exception(exc_info.value)
+    )
+
+
+def test_cast_json_style_errors_are_always_value_errors():
+    out_fmt = ValueOutput()
+    with pytest.raises(ValueError, match=r".*hashable.*"):
+        out_fmt.format_value("[[1]]", cast=set)
+    with pytest.raises(ValueError, match=r".*nested.*"):
+        out_fmt.format_value("[" * 200_000, cast=list)
 
 
 # STRIP TESTS

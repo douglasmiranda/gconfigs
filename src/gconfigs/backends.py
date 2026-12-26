@@ -19,6 +19,8 @@ Example:
 Notes:
     - If it's not possible to provide a `.keys` method, just declare with
     an empty tuple for example, but the `.get` method is mandatory.
+    - `__contains__` is optional. Implement it if `key in configs` can't be
+    answered by looking for the key in `.keys`.
     - For errors on `.get` method just throw exceptions.
     (Config doesn't exists, you don't have permission, stuff like that)
     See `GConfigs.get` and you'll see that it has a `default` parameter,
@@ -28,6 +30,7 @@ Notes:
 import configparser
 import os
 import tomllib
+from copy import deepcopy
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -65,10 +68,20 @@ class LocalFiles:
             raise NotADirectoryError(f"The path {path} is not a directory.")
 
         self._path = path
+        # Survives a later `os.chdir`. Symlinks are not resolved here because
+        # mounted directories may be symlinks swapped when a secret is rotated.
+        self._absolute_path = path.absolute()
 
     def keys(self):
-        for item in self.path.iterdir():
-            if item.is_file() and fnmatch(item.name, self.pattern):
+        base_path = self._absolute_path.resolve()
+        for item in base_path.iterdir():
+            # Only list what `get` accepts to return. `is_file` is the last one because
+            # it may raise PermissionError for symlinks to outside of the directory.
+            if (
+                fnmatch(item.name, self.pattern)
+                and item.resolve().is_relative_to(base_path)
+                and item.is_file()
+            ):
                 yield item.name
 
     def get(self, key, **kwargs):
@@ -78,15 +91,18 @@ class LocalFiles:
                 "Only files directly inside the configured path are supported."
             )
 
-        base_path = self.path.resolve()
+        if not fnmatch(key, self.pattern):
+            raise FileNotFoundError(
+                f"The key '{key}' doesn't match the pattern '{self.pattern}'."
+            )
+
+        base_path = self._absolute_path.resolve()
         file = (base_path / key).resolve()
 
-        try:
-            file.relative_to(base_path)
-        except ValueError as e:
+        if not file.is_relative_to(base_path):
             raise PermissionError(
                 f"The key '{key}' resolves outside the allowed path {self.path}."
-            ) from e
+            )
 
         if not file.exists() or not file.is_file():
             raise FileNotFoundError(
@@ -122,9 +138,8 @@ class DotEnv:
         return value
 
     def load_file(self, filepath):
-        self._dotenv_file = filepath
-        self._data = {}
-        with open(self._dotenv_file) as file:
+        data = {}
+        with open(filepath) as file:
             for _line in file.readlines():
                 line = _line.lstrip()
 
@@ -145,10 +160,16 @@ class DotEnv:
                     continue
 
                 value = value.rstrip("\r\n")
-                if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                    value = value[1:-1]
+                # whitespace after the closing quote is not part of the value
+                quoted = value.rstrip()
+                if len(quoted) >= 2 and quoted[0] == quoted[-1] and quoted[0] in "\"'":
+                    value = quoted[1:-1]
 
-                self._data[key] = value
+                data[key] = value
+
+        # only replace what was loaded before if everything went well
+        self._dotenv_file = filepath
+        self._data = data
 
 
 class INIFile:
@@ -161,6 +182,17 @@ class INIFile:
         for section in self._data.sections():
             for option in self._data[section]:
                 yield f"{section}.{option}"
+
+    def __contains__(self, key):
+        if not isinstance(key, str):
+            return False
+
+        # Option names are case insensitive, so comparing with `keys` isn't enough.
+        try:
+            self.get(key)
+        except KeyError:
+            return False
+        return True
 
     def get(self, key, **kwargs):
         if "." not in key:
@@ -184,12 +216,14 @@ class INIFile:
         )
 
     def load_file(self, filepath):
-        self._ini_file = filepath
         # Values are returned literally, e.g. passwords containing `%`.
-        self._data = configparser.ConfigParser(interpolation=None)
-        loaded_files = self._data.read(self._ini_file)
-        if not loaded_files:
-            raise FileNotFoundError(f"The file {self._ini_file} doesn't exist.")
+        data = configparser.ConfigParser(interpolation=None)
+        if not data.read(filepath):
+            raise FileNotFoundError(f"The file {filepath} doesn't exist.")
+
+        # only replace what was loaded before if everything went well
+        self._ini_file = filepath
+        self._data = data
 
 
 class TOMLFile:
@@ -201,9 +235,10 @@ class TOMLFile:
     def keys(self):
         yield from self._iter_leaf_keys(self._data)
 
-    def _iter_leaf_keys(self, data, prefix=""):
+    def _iter_leaf_keys(self, data, prefix=None):
         for key, value in data.items():
-            current_key = f"{prefix}.{key}" if prefix else key
+            # an empty string is a valid name for a TOML table
+            current_key = key if prefix is None else f"{prefix}.{key}"
             if isinstance(value, dict):
                 yield from self._iter_leaf_keys(value, current_key)
             else:
@@ -211,7 +246,8 @@ class TOMLFile:
 
     def get(self, key, **kwargs):
         try:
-            return self._lookup(self._data, key.split("."))
+            # a copy, so changing a returned list or table doesn't change the config
+            return deepcopy(self._lookup(self._data, key.split(".")))
         except KeyError:
             raise KeyError(
                 f"The config '{key}' is not set on {self._toml_file}. Check "
@@ -238,9 +274,12 @@ class TOMLFile:
         raise KeyError(parts)
 
     def load_file(self, filepath):
+        with open(filepath, "rb") as file:
+            data = tomllib.load(file)
+
+        # only replace what was loaded before if everything went well
         self._toml_file = filepath
-        with open(self._toml_file, "rb") as file:
-            self._data = tomllib.load(file)
+        self._data = data
 
 
 class File:

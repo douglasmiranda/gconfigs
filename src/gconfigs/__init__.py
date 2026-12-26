@@ -8,7 +8,7 @@ Nothing shows better than some snippets:
 
     envs = gconfigs.envs()
     HOME = envs('HOME')
-    DEBUG = envs.as_bool('DEBUG', default=False)
+    DEBUG = envs('DEBUG', default=False, cast=bool)
     DATABASE_USER = envs('DATABASE_USER')
     secrets = gconfigs.local_file()
     DATABASE_PASS = secrets('/run/secrets/DATABASE_PASS')
@@ -36,7 +36,7 @@ Nothing shows better than some snippets:
     ```
 """
 
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 
 from .api import (  # noqa: F401
     dotenvs,
@@ -47,4 +47,8 @@ from .api import (  # noqa: F401
     toml_file,
 )
 
-__version__ = version("gconfigs")
+try:
+    __version__ = version("gconfigs")
+except PackageNotFoundError:
+    # The package was copied into a project instead of being installed.
+    __version__ = "0+unknown"

@@ -4,12 +4,12 @@ This is a Python project that provides a unified API to access configuration val
 
 ## Repo Layout (Important)
 
-- `gconfigs/`: The main package containing the core functionality of the library.
+- `src/gconfigs/`: The main package containing the core functionality of the library.
 - `tests/`: Contains unit tests for the library. Uses `pytest` for testing.
 - `pyproject.toml`: Contains project metadata and dependencies.
-- `gconfigs/api.py`: Contains the main user API for accessing configuration values.
-- `gconfigs/backends.py`: Contains the implementation of different backends for loading configuration values.
-- `gconfigs/gconfigs.py`: Contains the main `GConfigs` class that provides the unified API.
+- `src/gconfigs/api.py`: Contains the main user API for accessing configuration values.
+- `src/gconfigs/backends.py`: Contains the implementation of different backends for loading configuration values.
+- `src/gconfigs/gconfigs.py`: Contains the main `GConfigs` class that provides the unified API.
 
 ## Agent working rules
 
