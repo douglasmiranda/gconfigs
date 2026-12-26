@@ -70,6 +70,21 @@ def test_local_files_symlink_to_outside_is_blocked(tmp_path):
     assert list(backend.keys()) == ["OK"]
 
 
+def test_local_files_symlink_to_locked_directory_is_skipped(tmp_path):
+    allowed_dir, locked_dir = tmp_path / "allowed", tmp_path / "locked"
+    allowed_dir.mkdir()
+    locked_dir.mkdir()
+    (allowed_dir / "OK").write_text("ok")
+    (locked_dir / "secret").write_text("secret")
+    symlink_or_skip(allowed_dir / "LINK", locked_dir / "secret")
+
+    locked_dir.chmod(0)
+    try:
+        assert list(LocalFiles(path=allowed_dir).keys()) == ["OK"]
+    finally:
+        locked_dir.chmod(0o700)
+
+
 def test_local_files_kubernetes_layout_and_rotation(tmp_path):
     """Kubernetes mounts are symlinks to a directory swapped on updates."""
     mount = tmp_path / "secrets"

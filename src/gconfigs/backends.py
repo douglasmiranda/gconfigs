@@ -75,11 +75,12 @@ class LocalFiles:
     def keys(self):
         base_path = self._absolute_path.resolve()
         for item in base_path.iterdir():
-            # only list what `get` accepts to return
+            # Only list what `get` accepts to return. `is_file` is the last one because
+            # it may raise PermissionError for symlinks to outside of the directory.
             if (
-                item.is_file()
-                and fnmatch(item.name, self.pattern)
+                fnmatch(item.name, self.pattern)
                 and item.resolve().is_relative_to(base_path)
+                and item.is_file()
             ):
                 yield item.name
 
