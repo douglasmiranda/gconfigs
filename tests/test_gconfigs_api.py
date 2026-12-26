@@ -286,6 +286,18 @@ def test_get_configs_use_instead():
         assert configs("NON-EXISTENT-CONFIG", use_instead="NON-EXISTENT-CONFIG-2")
 
 
+def test_get_default_and_use_instead_when_file_is_missing(tmp_path):
+    """File backends raise FileNotFoundError instead of KeyError."""
+    (tmp_path / "NEW").write_text("new")
+    files = gconfigs.local_files(tmp_path)
+    file = gconfigs.local_file()
+
+    assert files("OLD", default="default") == "default"
+    assert files("OLD", use_instead="NEW") == "new"
+    assert file(str(tmp_path / "OLD"), default="default") == "default"
+    assert file(str(tmp_path / "OLD"), use_instead=str(tmp_path / "NEW")) == "new"
+
+
 def test_get_use_instead_none_means_not_set():
     configs = GConfigs(backend=DummyBackend)
     with pytest.raises(KeyError, match=r".*'NOPE' not set.*"):
@@ -524,6 +536,13 @@ def test_cast_list_list_separator():
     assert out_fmt.format_value("1;1.1;a", cast=list, list_sep=";") == ["1", "1.1", "a"]
     # if the value is not a string, it should just return the value as is, even if we pass a list_sep
     assert out_fmt.format_value([1, 1.1, "a"], cast=list, list_sep=";") == [1, 1.1, "a"]
+
+
+def test_cast_list_separator_from_value_output():
+    out_fmt = ValueOutput(list_sep="|")
+    assert out_fmt.format_value("a|b,c", cast=list) == ["a", "b,c"]
+    # the argument has precedence
+    assert out_fmt.format_value("a|b,c", cast=list, list_sep=",") == ["a|b", "c"]
 
 
 def test_cast_list_single_value_without_separator():
