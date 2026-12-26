@@ -1,6 +1,6 @@
 [project]
 name = "gconfigs"
-version = "2.2.0"
+version = "3.0.0"
 description = "gConfigs - Configuration helper for Python applications."
 authors = [
     { name = "Douglas Miranda", email = "douglasmirandasilva@gmail.com" },
