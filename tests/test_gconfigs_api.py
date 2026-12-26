@@ -17,10 +17,12 @@ from . import DummyBackend
 
 def test_bad_instatiation():
     class MissingGet:
-        pass
+        def keys(self):
+            return ()
 
     class MissingKeys:
-        pass
+        def get(self, key):
+            return key
 
     with pytest.raises(AttributeError):
         GConfigs(backend=MissingGet)
@@ -59,6 +61,47 @@ def test_defaults():
     assert configs.object_type_name == "KeyValue", (
         "'object_type_name' default value should be 'KeyValue'"
     )
+
+
+def test_api_uses_the_right_backend(tmp_path, monkeypatch):
+    monkeypatch.setenv("GCONFIGS_API_TEST", "from-env")
+    assert gconfigs.envs()("GCONFIGS_API_TEST") == "from-env"
+
+    (tmp_path / "custom.env").write_text("NAME=from-dotenv")
+    assert gconfigs.dotenvs(tmp_path / "custom.env")("NAME") == "from-dotenv"
+
+    (tmp_path / "custom.ini").write_text("[app]\nname=from-ini")
+    assert gconfigs.ini_file(tmp_path / "custom.ini")("app.name") == "from-ini"
+
+    (tmp_path / "custom.toml").write_text("name = 'from-toml'")
+    assert gconfigs.toml_file(tmp_path / "custom.toml")("name") == "from-toml"
+
+    (tmp_path / "PASSWORD").write_text("from-file\n")
+    assert gconfigs.local_file()(str(tmp_path / "PASSWORD")) == "from-file"
+
+    files = gconfigs.local_files(tmp_path, pattern="PASS*")
+    assert files("PASSWORD") == "from-file"
+    assert [item.key for item in files] == ["PASSWORD"]
+
+
+def test_backend_instance_is_never_called():
+    class CallableBackend(DummyBackend):
+        def __call__(self):
+            raise AssertionError("Only classes should be called.")
+
+    backend = CallableBackend()
+    assert GConfigs(backend=backend).backend is backend
+
+
+def test_contains_ini_option_is_case_insensitive_like_get(tmp_path):
+    (tmp_path / "settings.ini").write_text("[App]\nAPI_KEY = 1\n")
+    ini = gconfigs.ini_file(tmp_path / "settings.ini")
+
+    assert ini("App.API_KEY") == ini("App.api_key") == "1"
+    assert "App.API_KEY" in ini
+    assert "App.api_key" in ini
+    assert "App.other" not in ini
+    assert "invalid-key-format" not in ini
 
 
 def test_object_type_name():
@@ -225,6 +268,12 @@ def test_get_configs_use_instead():
         assert configs("NON-EXISTENT-CONFIG", use_instead="NON-EXISTENT-CONFIG-2")
 
 
+def test_get_use_instead_none_means_not_set():
+    configs = GConfigs(backend=DummyBackend)
+    with pytest.raises(KeyError, match=r".*'NOPE' not set.*"):
+        configs("NOPE", use_instead=None)
+
+
 def test_get_use_instead_attempts_only_once_then_raises_fallback_error():
     class FailingBackend:
         def __init__(self):
@@ -358,6 +407,29 @@ def test_json():
     )
 
 
+def test_json_toml_dates(tmp_path):
+    (tmp_path / "a.toml").write_text(
+        "d = 2020-01-02\nt = 03:04:05\ndt = 2020-01-02T03:04:05Z\n"
+    )
+    assert json.loads(gconfigs.toml_file(tmp_path / "a.toml").json()) == {
+        "d": "2020-01-02",
+        "t": "03:04:05",
+        "dt": "2020-01-02T03:04:05+00:00",
+    }
+
+
+def test_json_unsupported_type_tells_which_type():
+    class ObjectBackend:
+        def keys(self):
+            return ("A",)
+
+        def get(self, key):
+            return object()
+
+    with pytest.raises(TypeError, match=r".*type object.*"):
+        GConfigs(backend=ObjectBackend).json()
+
+
 # gconfigs.ValueOutput tests
 # CASTING TYPES TESTS
 
@@ -407,6 +479,16 @@ def test_cast_boolean_based_on_BOOLEAN_VALUES():
 
     with pytest.raises(ValueError, match=r".*Could not cast the value.*"):
         out_fmt.format_value("invalid", cast=bool)
+
+
+def test_cast_boolean_custom_values():
+    pair = (("enabled", "disabled"),)
+    configs = GConfigs(backend=DummyBackend)
+    assert configs("NOPE", default="Enabled", cast=bool, bool_values=pair) is True
+    assert configs("NOPE", default="disabled", cast=bool, bool_values=pair) is False
+    # the given values replace the default ones
+    with pytest.raises(ValueError):
+        configs("NOPE", default="true", cast=bool, bool_values=pair)
 
 
 def test_cast_list_builtin_types():

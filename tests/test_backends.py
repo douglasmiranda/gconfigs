@@ -207,6 +207,7 @@ def test_dotenv_matching_quotes_are_removed(tmp_path):
         'NOT_AT_START= "abc"\n'
         'JSON={"a": "b"}\n'
         'HASH="abc#123"\n'
+        'SPACE_AFTER="abc" \t\n'
     )
     backend = DotEnv(str(filepath))
 
@@ -219,6 +220,7 @@ def test_dotenv_matching_quotes_are_removed(tmp_path):
     assert backend.get("NOT_AT_START") == ' "abc"'
     assert backend.get("JSON") == '{"a": "b"}'
     assert backend.get("HASH") == "abc#123"
+    assert backend.get("SPACE_AFTER") == "abc"
 
 
 def test_file_keys_returns_empty_tuple():
@@ -356,3 +358,49 @@ def test_toml_file_quoted_keys_with_dots(tmp_path):
 def test_toml_file_missing_file():
     with pytest.raises(FileNotFoundError):
         TOMLFile("./tests/files/config-files/NON-EXISTENT-TOML-FILE")
+
+
+def test_toml_file_returned_values_are_copies(tmp_path):
+    filepath = tmp_path / "settings.toml"
+    filepath.write_text('[app]\nhosts = ["a"]\n')
+    backend = TOMLFile(filepath)
+
+    backend.get("app.hosts").append("b")
+    backend.get("app")["hosts"].append("c")
+
+    assert backend.get("app.hosts") == ["a"]
+
+
+def test_toml_file_empty_table_name(tmp_path):
+    filepath = tmp_path / "settings.toml"
+    filepath.write_text('[""]\nx = 1\n')
+    backend = TOMLFile(filepath)
+
+    assert list(backend.keys()) == [".x"]
+    assert backend.get(".x") == 1
+
+
+@pytest.mark.parametrize(
+    ("backend_class", "content", "broken_content"),
+    [
+        (DotEnv, "a.b=1", None),
+        (INIFile, "[a]\nb=1", "b=1"),
+        (TOMLFile, "[a]\nb='1'", "b="),
+    ],
+)
+def test_failed_load_file_keeps_previous_data(
+    tmp_path, backend_class, content, broken_content
+):
+    filepath = tmp_path / "config"
+    filepath.write_text(content)
+    backend = backend_class(filepath)
+
+    with pytest.raises(FileNotFoundError):
+        backend.load_file(tmp_path / "missing")
+    assert backend.get("a.b") == "1"
+
+    if broken_content:
+        (tmp_path / "broken").write_text(broken_content)
+        with pytest.raises(Exception, match=r".+"):
+            backend.load_file(tmp_path / "broken")
+        assert backend.get("a.b") == "1"

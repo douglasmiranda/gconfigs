@@ -1,5 +1,6 @@
 import json
 from collections import namedtuple
+from datetime import date, time
 
 
 class NoValue:
@@ -17,14 +18,14 @@ class GConfigs:
             backend: Backend / parser of configs. A simple class implementing `get` and `keys` methods.
                 `gconfigs.backends` for more information.
             object_type_name (str): Simply a nice name for our key value named tuple.
-            output_fmt (class): An instance of
+            output_fmt (ValueOutput): Formats and casts the values. Defaults to `ValueOutput()`.
         """
         if not (hasattr(backend, "get") and hasattr(backend, "keys")):
             raise AttributeError(
                 "'backend' class must have at least the methods 'get' and 'keys'."
             )
 
-        self.backend = backend() if callable(backend) else backend
+        self.backend = backend() if isinstance(backend, type) else backend
         if output_fmt is None:
             output_fmt = ValueOutput()
         self.output_fmt = output_fmt
@@ -66,7 +67,7 @@ class GConfigs:
         # This may seem a generic try/except but I'm actually catching the
         # specific Exception that you will implement in your backend.
         except Exception as e:
-            if use_instead is not NOTSET:
+            if use_instead is not NOTSET and use_instead is not None:
                 return self.get(
                     use_instead,
                     default=default,
@@ -101,7 +102,12 @@ class GConfigs:
         def set_default(obj):
             if isinstance(obj, set):
                 return list(obj)
-            raise TypeError
+            # TOML has native dates
+            if isinstance(obj, (date, time)):
+                return obj.isoformat()
+            raise TypeError(
+                f"Values of type {type(obj).__name__} can't be used in JSON."
+            )
 
         return json.dumps(
             {item.key: item.value for item in self.iterator()}, default=set_default
@@ -123,6 +129,8 @@ class GConfigs:
         return self
 
     def __contains__(self, key):
+        if hasattr(self.backend, "__contains__"):
+            return key in self.backend
         return key in self.backend.keys()
 
     def __len__(self):
