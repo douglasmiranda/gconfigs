@@ -249,6 +249,14 @@ class DotEnv:
 
             if value.lstrip().startswith(('"', "'")):
                 value = self._read_quoted(value.lstrip(), number, lines, filepath)
+            # Other tools, like Docker Compose, read this as a comment. Guessing would
+            # either include a comment in the value or cut a password.
+            elif re.search(r"\s#", value):
+                raise ValueError(
+                    f"Ambiguous '#' on line {number} of {filepath}, it could be a comment "
+                    "or part of the value. Surround the value with quotes: "
+                    'KEY="value" # comment'
+                )
 
             data[key] = value
 

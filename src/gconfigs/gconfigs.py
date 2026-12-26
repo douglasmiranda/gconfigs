@@ -271,6 +271,11 @@ def _cast_name(cast: Any) -> str:
     return str(getattr(cast, "__name__", type(cast).__name__))
 
 
+def _is_empty(value: Any) -> bool:
+    """E.g. `PORT=`, which is also what Docker Compose does with an unset `${PORT}`."""
+    return isinstance(value, str) and not value.strip()
+
+
 def _load_json(value: str) -> Any:
     """`json.loads` with errors that don't carry the value (`JSONDecodeError.doc`)."""
     try:
@@ -366,7 +371,11 @@ class ValueOutput:
         except Exception as e:  # noqa: BLE001
             # The original message is left out because it usually contains the value
             # (e.g. `int("secret")`).
-            error = CastError(f"it raised {type(e).__name__}")
+            error = CastError(
+                "the value is empty"
+                if _is_empty(value)
+                else f"it raised {type(e).__name__}"
+            )
 
         if error.target is None:
             error.target = _cast_name(cast)
@@ -397,7 +406,10 @@ class ValueOutput:
                 if val == false_val:
                     return False
 
-        raise CastError(f"expected one of {', '.join('/'.join(p) for p in pairs)}")
+        expected = f"expected one of {', '.join('/'.join(p) for p in pairs)}"
+        if _is_empty(value):
+            raise CastError(f"the value is empty, {expected}")
+        raise CastError(expected)
 
     def _split_sequence(self, value: Any, list_sep: str) -> list[Any]:
         if isinstance(value, (list, tuple, set)):
@@ -432,6 +444,10 @@ class ValueOutput:
         if isinstance(value, dict):
             return value
         if not isinstance(value, str) or not value.startswith("{"):
-            raise CastError("expected a JSON object")
+            raise CastError(
+                "the value is empty, expected a JSON object"
+                if _is_empty(value)
+                else "expected a JSON object"
+            )
 
         return dict(_load_json(value))

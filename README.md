@@ -132,7 +132,9 @@ Dotenv parser behavior:
   - Only a comment is allowed after the closing quote (`KEY="value" # comment`)
   - A missing closing quote raises ValueError
 - No escape sequences or variable expansion
-- No inline comments in values without quotes (`#` is part of the value)
+- In values without quotes `#` is part of the value (`KEY=a#b`), but ` #` raises
+  ValueError because it's ambiguous, other tools read it as a comment. Use quotes:
+  `KEY="value" # comment` or `KEY="value # with hash"`
 - Last duplicated key wins
 
 ### INI Files
@@ -263,6 +265,30 @@ value = envs("MY_KEY")  # strip=True by default
 raw_value = envs("MY_KEY", strip=False)
 debug = secrets("DEBUG", cast=bool)  # file content "true\n" -> True
 ```
+
+### Django
+
+```python
+# settings.py
+from pathlib import Path
+
+import gconfigs
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+envs = gconfigs.envs()
+
+SECRET_KEY = envs("SECRET_KEY")
+DEBUG = envs("DEBUG", default=False, cast=bool)
+ALLOWED_HOSTS = envs("ALLOWED_HOSTS", default=[], cast=list)
+SECURE_PROXY_SSL_HEADER = envs("SECURE_PROXY_SSL_HEADER", default=None, cast=tuple)
+STATIC_ROOT = envs("STATIC_ROOT", default=BASE_DIR / "static", cast=Path)
+```
+
+- Settings without a default are required, Django doesn't start without them.
+- To read a dotenv file use `gconfigs.dotenvs(BASE_DIR / ".env")`. A relative path
+  like `".env"` depends on the directory where the process was started.
+- For Docker secrets use `gconfigs.local_files("/run/secrets")`.
 
 ## Type Casting
 

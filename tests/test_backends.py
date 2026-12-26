@@ -408,9 +408,21 @@ def test_dotenv_windows_line_endings(tmp_path):
 
 
 def test_dotenv_comments_are_only_supported_after_quotes(tmp_path):
-    backend = load_dotenv(tmp_path, 'A="a # b" # it\'s a "comment"\nB=a # b\n')
+    backend = load_dotenv(
+        tmp_path, 'A="a # b" # it\'s a "comment"\nB=a#b\nC=#c\nD= d\n#E=e # e'
+    )
     assert backend.get("A") == "a # b"
-    assert backend.get("B") == "a # b"
+    # without whitespace before it's never a comment
+    assert backend.get("B") == "a#b"
+    assert backend.get("C") == "#c"
+    assert set(backend.keys()) == set("ABCD")
+
+
+@pytest.mark.parametrize("value", ["hunter2 # comment", "hunter2\t#b", " # hunter2"])
+def test_dotenv_ambiguous_comment(tmp_path, value):
+    with pytest.raises(ValueError, match=r"Ambiguous '#' on line 2 .*quotes") as e:
+        load_dotenv(tmp_path, f"OK=1\nA={value}\n")
+    assert "hunter2" not in "".join(traceback.format_exception(e.value))
 
 
 @pytest.mark.parametrize(

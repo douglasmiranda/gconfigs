@@ -797,6 +797,18 @@ def test_cast_error_messages():
     assert str(CastError(key="K", target="int")) == "Could not cast 'K' to int"
 
 
+@pytest.mark.parametrize("cast", [int, float, bool, dict, _parse_port])
+@pytest.mark.parametrize("value", ["", "  "])
+def test_cast_error_tells_when_the_value_is_empty(cast, value):
+    with pytest.raises(CastError, match=r": the value is empty"):
+        ValueOutput().format_value(value, cast=cast)
+
+
+def test_cast_boolean_empty_can_be_a_custom_value():
+    out_fmt = ValueOutput(bool_values=(("1", ""),))
+    assert out_fmt.format_value("", cast=bool) is False
+
+
 def test_cast_must_be_callable():
     with pytest.raises(TypeError, match=r"'cast' must be a type or a function.*"):
         ValueOutput().format_value("1", cast="int")
