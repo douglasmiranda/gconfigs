@@ -227,12 +227,14 @@ class ValueOutput:
         try:
             return cast(value)
         except Exception as e:  # noqa: BLE001
-            # The original message is left out because it usually contains the
-            # value (e.g. `int("secret")`). `from None` keeps it out of tracebacks.
-            raise ValueError(
-                f"Could not cast the value to {_cast_name(cast)}. "
-                f"It raised {type(e).__name__}."
-            ) from None
+            error_name = type(e).__name__
+
+        # The original message is left out because it usually contains the value
+        # (e.g. `int("secret")`). Raising outside of the `except` block also keeps
+        # the original exception out of `__context__`.
+        raise ValueError(
+            f"Could not cast the value to {_cast_name(cast)}. It raised {error_name}."
+        )
 
     def _cast_bool(self, value, bool_values):
         if isinstance(value, bool):
@@ -278,9 +280,9 @@ class ValueOutput:
         try:
             return set(items)
         except TypeError:
-            raise ValueError(
-                "Could not cast the value to set. All items must be hashable."
-            ) from None
+            pass
+
+        raise ValueError("Could not cast the value to set. All items must be hashable.")
 
     def _cast_dict(self, value):
         if isinstance(value, str) and value.startswith("{") and value.endswith("}"):

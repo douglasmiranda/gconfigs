@@ -183,6 +183,9 @@ class INIFile:
                 yield f"{section}.{option}"
 
     def __contains__(self, key):
+        if not isinstance(key, str):
+            return False
+
         # Option names are case insensitive, so comparing with `keys` isn't enough.
         try:
             self.get(key)

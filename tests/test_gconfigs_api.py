@@ -120,6 +120,7 @@ def test_contains_ini_option_is_case_insensitive_like_get(tmp_path):
     assert "App.api_key" in ini
     assert "App.other" not in ini
     assert "invalid-key-format" not in ini
+    assert None not in ini
 
 
 def test_object_type_name():
@@ -721,6 +722,14 @@ def test_custom_cast_decimal():
         out_fmt.format_value("invalid", cast=Decimal)
 
 
+def assert_not_exposed(value, error):
+    assert value not in "".join(traceback.format_exception(error))
+    # not in tracebacks, but error trackers may look at these
+    assert error.__context__ is None
+    assert error.__cause__ is None
+    assert not hasattr(error, "doc")
+
+
 def _parse_port(value):
     return int(value)
 
@@ -732,7 +741,7 @@ def test_cast_errors_do_not_expose_the_value(cast, value):
     with pytest.raises(ValueError) as exc_info:
         ValueOutput().format_value(value, cast=cast)
 
-    assert "hunter2" not in "".join(traceback.format_exception(exc_info.value))
+    assert_not_exposed("hunter2", exc_info.value)
 
 
 @pytest.mark.parametrize("cast", [list, tuple, set])
@@ -741,8 +750,7 @@ def test_cast_sequence_errors_do_not_expose_the_value(cast):
     with pytest.raises(ValueError) as exc_info:
         ValueOutput().format_value(value, cast=cast)
 
-    assert "hunter2" not in "".join(traceback.format_exception(exc_info.value))
-    assert not hasattr(exc_info.value, "doc")
+    assert_not_exposed("hunter2", exc_info.value)
 
 
 def test_cast_errors_tell_which_config_failed():

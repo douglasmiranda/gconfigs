@@ -1,6 +1,7 @@
 """Tests for `gconfigs.backends` package."""
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -46,9 +47,10 @@ def test_local_files_path_traversal_is_blocked(tmp_path):
         backend.get("../outside-secret")
 
 
-def symlink_or_skip(link, target):
+def symlink_or_skip(link, target, target_is_directory=False):
     try:
-        link.symlink_to(target)
+        # `Path` because Windows doesn't follow relative targets containing "/"
+        link.symlink_to(Path(target), target_is_directory=target_is_directory)
     except OSError:
         pytest.skip("This system doesn't allow creating symlinks.")
 
@@ -74,7 +76,7 @@ def test_local_files_kubernetes_layout_and_rotation(tmp_path):
     for version in ("v1", "v2"):
         (mount / f"..{version}").mkdir(parents=True)
         (mount / f"..{version}" / "TOKEN").write_text(version)
-    symlink_or_skip(mount / "..data", "..v1")
+    symlink_or_skip(mount / "..data", "..v1", target_is_directory=True)
     symlink_or_skip(mount / "TOKEN", "..data/TOKEN")
 
     mounted, inner = LocalFiles(path=mount), LocalFiles(path=mount / "..data")
@@ -82,7 +84,7 @@ def test_local_files_kubernetes_layout_and_rotation(tmp_path):
     assert mounted.get("TOKEN") == inner.get("TOKEN") == "v1"
 
     (mount / "..data").unlink()
-    symlink_or_skip(mount / "..data", "..v2")
+    symlink_or_skip(mount / "..data", "..v2", target_is_directory=True)
     assert mounted.get("TOKEN") == inner.get("TOKEN") == "v2"
 
 
