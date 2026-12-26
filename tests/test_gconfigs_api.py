@@ -5,6 +5,7 @@ talk before changing the way it's implemented.
 """
 
 import json
+import traceback
 
 import pytest
 
@@ -587,7 +588,7 @@ def test_custom_cast_function():
         raise ValueError("Invalid value for custom cast")
 
     assert out_fmt.format_value("custom", cast=custom_cast) == "casted"
-    with pytest.raises(ValueError, match=r".*Invalid value for custom cast.*"):
+    with pytest.raises(ValueError, match=r".*to custom_cast.*raised ValueError.*"):
         out_fmt.format_value("invalid", cast=custom_cast)
 
 
@@ -599,6 +600,48 @@ def test_custom_cast_decimal():
     assert out_fmt.format_value("1.1", cast=Decimal) == Decimal("1.1")
     with pytest.raises(ValueError, match=r".*Could not cast the value.*"):
         out_fmt.format_value("invalid", cast=Decimal)
+
+
+def _parse_port(value):
+    return int(value)
+
+
+@pytest.mark.parametrize("cast", [int, float, bool, dict, _parse_port])
+@pytest.mark.parametrize("value", ["hunter2", "[hunter2", "{hunter2}", '["hunter2", x'])
+def test_cast_errors_do_not_expose_the_value(cast, value):
+    """Values may be secrets and exceptions usually end up in logs."""
+    with pytest.raises(ValueError) as exc_info:
+        ValueOutput().format_value(value, cast=cast)
+
+    assert "hunter2" not in "".join(traceback.format_exception(exc_info.value))
+
+
+@pytest.mark.parametrize("cast", [list, tuple, set])
+def test_cast_sequence_errors_do_not_expose_the_value(cast):
+    value = '["hunter2", x'
+    with pytest.raises(ValueError) as exc_info:
+        ValueOutput().format_value(value, cast=cast)
+
+    assert "hunter2" not in "".join(traceback.format_exception(exc_info.value))
+    assert not hasattr(exc_info.value, "doc")
+
+
+def test_cast_errors_tell_which_config_failed():
+    configs = GConfigs(backend=DummyBackend)
+    with pytest.raises(ValueError) as exc_info:
+        configs("NON-EXISTENT-CONFIG", use_instead="CONFIG-1", cast=int)
+
+    assert "Config key: 'CONFIG-1'" in "".join(
+        traceback.format_exception(exc_info.value)
+    )
+
+
+def test_cast_json_style_errors_are_always_value_errors():
+    out_fmt = ValueOutput()
+    with pytest.raises(ValueError, match=r".*hashable.*"):
+        out_fmt.format_value("[[1]]", cast=set)
+    with pytest.raises(ValueError, match=r".*nested.*"):
+        out_fmt.format_value("[" * 200_000, cast=list)
 
 
 # STRIP TESTS
