@@ -117,7 +117,7 @@ toml = [
 
 [[package]]
 name = "gconfigs"
-version = "2.1.0"
+version = "2.2.0"
 source = { editable = "." }
 default-groups = "all"
 
